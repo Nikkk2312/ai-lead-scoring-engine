@@ -1391,23 +1391,24 @@ ADMIN_CONTENT = """
   <div>
     <div class="card">
       <h3>Add User</h3>
+      {% if demo_mode %}<p class="text-muted" style="font-size:.9em;margin-bottom:10px">{{ users_locked_note }}</p>{% endif %}
       <form method="POST" class="form-row">
         <input type="hidden" name="action" value="create">
-        <input name="username" placeholder="Username" required>
-        <input name="password" type="password" placeholder="Password (8+ characters)" minlength="8" required>
-        <select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="admin">Admin</option></select>
-        <button class="btn btn-primary btn-sm">Create</button>
+        <input name="username" placeholder="Username" required {% if demo_mode %}disabled{% endif %}>
+        <input name="password" type="password" placeholder="Password (8+ characters)" minlength="8" required {% if demo_mode %}disabled{% endif %}>
+        <select name="role" {% if demo_mode %}disabled{% endif %}><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="admin">Admin</option></select>
+        <button class="btn btn-primary btn-sm" {% if demo_mode %}disabled{% endif %}>Create</button>
       </form>
     </div>
     <div class="card">
       <h3>Change Password</h3>
       <form method="POST" class="form-row">
         <input type="hidden" name="action" value="change_pw">
-        <input name="username" placeholder="Username" required>
-        <input name="new_password" type="password" placeholder="New Password (8+ characters)" minlength="8" required>
-        <button class="btn btn-primary btn-sm">Update</button>
+        <input name="username" placeholder="Username" required {% if demo_mode %}disabled{% endif %}>
+        <input name="new_password" type="password" placeholder="New Password (8+ characters)" minlength="8" required {% if demo_mode %}disabled{% endif %}>
+        <button class="btn btn-primary btn-sm" {% if demo_mode %}disabled{% endif %}>Update</button>
       </form>
-      {% if demo_mode %}<p class="text-muted mt-2" style="font-size:.84em">On the public demo the shared demo login cannot be changed.</p>{% endif %}
+      {% if demo_mode %}<p class="text-muted mt-2" style="font-size:.84em">{{ users_locked_note }}</p>{% endif %}
     </div>
   </div>
 </div>
@@ -1513,6 +1514,8 @@ FEEDBACK_TYPES = ("accept", "reject", "too_high", "too_low")
 LEADS_PER_PAGE = 25
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 SAMPLE_DOMAINS = {row["domain"] for row in SAMPLE_ROWS}
+USERS_LOCKED_ON_DEMO = ("User accounts cannot be added or changed on the public demo. "
+                        "The demo login is shared by every visitor.")
 
 _ICON_PATHS = {
     "home": "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
@@ -2765,6 +2768,11 @@ def create_app():
         if request.method == "POST":
             action = request.form.get("action")
             username = (request.form.get("username") or "").strip()
+            if DEMO_MODE:
+                # The demo login is shared by every visitor. No account may be added,
+                # changed or removed from it, whatever the form or the action says.
+                flash(USERS_LOCKED_ON_DEMO, "error")
+                return redirect(url_for("admin_users"))
             if action == "create":
                 password = request.form.get("password") or ""
                 role = request.form.get("role", "viewer")
@@ -2781,9 +2789,7 @@ def create_app():
                     flash("Username already exists.", "error")
             elif action == "change_pw":
                 new_password = request.form.get("new_password") or ""
-                if DEMO_MODE and username == ADMIN_USERNAME:
-                    flash("The demo login cannot be changed on the public demo.", "error")
-                elif len(new_password) < 8:
+                if len(new_password) < 8:
                     flash("A password needs at least 8 characters.", "error")
                 elif change_password(username, new_password):
                     log_audit(current_user(), "password_changed", "user", username)
@@ -2793,7 +2799,8 @@ def create_app():
             else:
                 flash("Unknown action.", "error")
             return redirect(url_for("admin_users"))
-        return _page("Users", "admin", ADMIN_CONTENT, users=list_users(), audit_log=get_audit_log(20))
+        return _page("Users", "admin", ADMIN_CONTENT, users=list_users(), audit_log=get_audit_log(20),
+                     users_locked_note=USERS_LOCKED_ON_DEMO)
 
     # --- API Endpoints ---
     def api_scores():

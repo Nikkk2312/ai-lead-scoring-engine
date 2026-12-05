@@ -460,13 +460,78 @@ def test_public_demo_guard(seeded_client, monkeypatch):
     monkeypatch.setattr(dashboard, "DEMO_MODE", True)
     html = text(seeded_client.post("/admin/users", data={"action": "change_pw", "username": "admin",
                                                          "new_password": "taken-over-pw"}, follow_redirects=True))
-    assert "cannot be changed on the public demo" in html
+    assert "cannot be added or changed on the public demo" in html
     assert database.authenticate_user("admin", "changeme") is not None
     assert seeded_client.post(f"/api/gdpr/delete/{TOP}").status_code == 403
     assert database.get_company(TOP) is not None
     html = text(seeded_client.post("/admin/settings", data={"action": "api_key_new"}, follow_redirects=True))
     assert "cannot be changed on the public demo" in html
     assert database.get_setting("api_key", "") == ""
+
+
+USER_WRITES_ON_THE_DEMO = [
+    {"action": "create", "username": "intruder", "password": "long-enough-pw", "role": "admin"},
+    {"action": "create", "username": "intruder", "password": "long-enough-pw", "role": "viewer"},
+    {"action": "change_pw", "username": "helper", "new_password": "taken-over-pw"},
+    {"action": "change_pw", "username": "admin", "new_password": "taken-over-pw"},
+    {"action": "change_role", "username": "helper", "role": "admin"},
+    {"action": "delete", "username": "helper"},
+    {"action": "", "username": "helper"},
+]
+
+
+@pytest.mark.parametrize("form", USER_WRITES_ON_THE_DEMO, ids=lambda form: f"{form['action'] or 'blank'}-{form['username']}")
+def test_public_demo_refuses_every_user_change(client, db, monkeypatch, form):
+    """
+    Security regression: on the public demo only a change to the admin password was refused.
+    A visitor on the shared demo login could still add an admin user of their own, or change
+    another user's password. Every write on the Users page is now refused on the server.
+    """
+    database.create_user("helper", "helper-password", "editor")
+    before = [(u["username"], u["role"]) for u in database.list_users()]
+    monkeypatch.setattr(dashboard, "DEMO_MODE", True)
+
+    response = client.post("/admin/users", data=form)
+    assert response.status_code == 302                      # back to the Users page, nothing done
+    html = text(client.get("/admin/users"))
+    assert "cannot be added or changed on the public demo" in html
+    for done in ("User created", "Password updated"):
+        assert done not in html
+
+    assert [(u["username"], u["role"]) for u in database.list_users()] == before
+    assert database.authenticate_user("intruder", "long-enough-pw") is None
+    assert database.authenticate_user("helper", "taken-over-pw") is None
+    assert database.authenticate_user("helper", "helper-password")["role"] == "editor"
+    assert database.authenticate_user("admin", "taken-over-pw") is None
+    assert database.authenticate_user("admin", "changeme") is not None      # the demo login is untouched
+
+
+def test_public_demo_users_page_says_it_is_locked(client, db, monkeypatch):
+    monkeypatch.setattr(dashboard, "DEMO_MODE", True)
+    html = text(client.get("/admin/users"))
+    assert "cannot be added or changed on the public demo" in html
+    assert html.count("disabled") >= 7                      # both forms are switched off
+    monkeypatch.setattr(dashboard, "DEMO_MODE", False)
+    html = text(client.get("/admin/users"))
+    assert "cannot be added or changed on the public demo" not in html
+    assert 'name="username" placeholder="Username" required >' in html
+
+
+def test_user_changes_still_work_when_the_demo_guard_is_off(client, db, monkeypatch):
+    """The same requests that the demo refuses go through on a private install."""
+    monkeypatch.setattr(dashboard, "DEMO_MODE", False)
+    made = text(client.post("/admin/users", data={"action": "create", "username": "helper",
+                                                  "password": "helper-password", "role": "admin"}, follow_redirects=True))
+    assert "User created" in made
+    assert database.authenticate_user("helper", "helper-password")["role"] == "admin"
+    changed = text(client.post("/admin/users", data={"action": "change_pw", "username": "helper",
+                                                     "new_password": "another-good-pw"}, follow_redirects=True))
+    assert "Password updated" in changed
+    assert database.authenticate_user("helper", "another-good-pw") is not None
+    own = text(client.post("/admin/users", data={"action": "change_pw", "username": "admin",
+                                                 "new_password": "my-own-new-pw"}, follow_redirects=True))
+    assert "Password updated" in own
+    assert database.authenticate_user("admin", "my-own-new-pw") is not None
 
 
 def test_load_sample_data_button_endpoint(client, db):

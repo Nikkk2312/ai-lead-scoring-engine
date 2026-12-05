@@ -49,4 +49,4 @@ with the LLM on and were not measured again for this release.
 | 4 real domains, full run | 29 to 44 s | Website, Wikidata, careers page and news for each |
 | 4 real domains, before this release | about 80 s | Wikidata downloaded whole entity files |
 | Check that the LLM is off | about 1 s | Was a 4 s timeout on every lead |
-| Test suite, 270 tests | about 20 s | No network, no LLM |
+| Test suite, 279 tests | about 20 s | No network, no LLM |

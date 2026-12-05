@@ -17,7 +17,7 @@ services:
         value: admin
       - key: ADMIN_PASSWORD
         value: changeme
-      # Public demo guard: the shared demo login and the sample companies cannot be changed or deleted
+      # Public demo guard: no user can be added or changed, and the sample companies cannot be deleted
       - key: DEMO_MODE
         value: "true"
       # No Ollama on the free plan, so say so plainly instead of probing for it

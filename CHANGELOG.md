@@ -30,12 +30,14 @@ end to end, and each fault found got a fix and a regression test.
   companies and after a rescore. They now cite only the steps that ran
 - A second dashboard on a busy port started with no error on Windows. It now stops with a plain message
 - Changing `ADMIN_PASSWORD` in `.env` after the first run had no effect
+- Security: on the public demo a visitor could add users or change another user's password.
+  With `DEMO_MODE` on, every change on the Users page is now refused by the server
 - CI never ran: the workflow watched `main`, the branch is `master`
 
 ### Changed
 - Sample data is now 40 made-up companies on `.example` domains, scored by the real rules.
   The sample file scores end to end with no network
-- Tests moved to pytest: 270 tests with a temporary database, no network and no LLM
+- Tests moved to pytest: 279 tests with a temporary database, no network and no LLM
 - The dashboard listens on this computer only by default. Set `DASHBOARD_HOST=0.0.0.0` to open it up
 - The login page shows the demo login only while it still works
 - Passwords are hashed with scrypt. Older hashes still sign in

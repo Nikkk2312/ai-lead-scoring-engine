@@ -467,7 +467,7 @@ The engine runs with no configuration. To change something, copy `.env.example` 
 | `DATABASE_URL` | `sqlite:///lead_scorer.db` | Where the SQLite file lives. |
 | `API_KEY` | empty | Empty leaves API reads open. Set a long random value to require it. |
 | `IMPORT_MAX_LEADS` | `25` | Most leads scored per upload or webhook call. |
-| `DEMO_MODE` | `false` | `true` protects the demo login and the sample companies on a public copy. |
+| `DEMO_MODE` | `false` | `true` is the guard for a public copy: no user can be added or changed, the API key stays as it is and the sample companies cannot be deleted. |
 | `TIER_HOT_MIN`, `TIER_WARM_MIN` | `70`, `40` | Tier limits. |
 | `SCORE_FIT_WEIGHT`, `SCORE_ENGAGEMENT_WEIGHT`, `SCORE_INTENT_WEIGHT` | `0.40`, `0.35`, `0.25` | Dimension weights. |
 
@@ -489,7 +489,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-270 tests, about 20 seconds, no network and no Ollama needed. They cover the scoring formula by hand-calculated examples, every dashboard page and form, every API endpoint against the OpenAPI spec, file imports with good and broken files, sign-in and roles, and the full pipeline with the LLM off. GitHub Actions runs them on Python 3.10, 3.11 and 3.12 for every push and pull request, then scores the sample file from a clean checkout, lints the code and builds the Docker image.
+279 tests, about 20 seconds, no network and no Ollama needed. They cover the scoring formula by hand-calculated examples, every dashboard page and form, every API endpoint against the OpenAPI spec, file imports with good and broken files, sign-in and roles, and the full pipeline with the LLM off. GitHub Actions runs them on Python 3.10, 3.11 and 3.12 for every push and pull request, then scores the sample file from a clean checkout, lints the code and builds the Docker image.
 
 ## Limits
 
