@@ -37,3 +37,16 @@ Accuracy is relative to ICP configuration. With proper ICP tuning:
 | Disk (SQLite, 1000 leads) | ~5-10 MB |
 | Disk (Ollama model) | ~4.9 GB |
 | Network | ~1-2 MB per company |
+
+## Measured on 6 Dec 2026 (version 3.1.0, LLM off)
+
+Timed on one Windows laptop with no Ollama running. The figures above are earlier estimates
+with the LLM on and were not measured again for this release.
+
+| What | Time | Notes |
+|------|------|-------|
+| Sample file, 40 companies | 2 to 6 s | Saved snapshots, nothing is fetched |
+| 4 real domains, full run | 29 to 44 s | Website, Wikidata, careers page and news for each |
+| 4 real domains, before this release | about 80 s | Wikidata downloaded whole entity files |
+| Check that the LLM is off | about 1 s | Was a 4 s timeout on every lead |
+| Test suite, 270 tests | about 20 s | No network, no LLM |
