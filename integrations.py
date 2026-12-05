@@ -151,6 +151,8 @@ def export_to_webhook(leads: list[dict], webhook_url: str) -> dict:
     """Send results to Zapier/Make/n8n via webhook."""
     if not webhook_url:
         return {"status": "skipped", "reason": "No webhook URL provided"}
+    if not str(webhook_url).lower().startswith(("http://", "https://")):
+        return {"status": "error", "error": "The webhook address must start with http:// or https://"}
 
     try:
         payload = {
@@ -170,7 +172,12 @@ def export_to_webhook(leads: list[dict], webhook_url: str) -> dict:
                 for lead in leads
             ],
         }
-        resp = requests.post(webhook_url, json=payload, timeout=15)
+        # The address is the operator's own setting, not lead data. Redirects are not
+        # followed, so the lead list goes to that address and nowhere else.
+        resp = requests.post(webhook_url, json=payload, timeout=15, allow_redirects=False)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            return {"status": "error", "http_status": resp.status_code,
+                    "error": "The webhook address answered with a redirect. Use the final address."}
         return {"status": "sent", "http_status": resp.status_code}
     except Exception as e:
         return {"status": "error", "error": str(e)[:200]}

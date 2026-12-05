@@ -480,7 +480,9 @@ The engine runs with no configuration. To change something, copy `.env.example` 
 - Salted password hashes, and rate-limited sign-in
 - Optional API key authentication
 - Secrets separated via .env file
-- Input validation and sanitization, and private network addresses are refused during enrichment
+- Input validation and sanitization, and private network addresses are refused during enrichment.
+  The check covers every address a name resolves to and every redirect (three at most), and the
+  connection goes to the address that was checked. `ALLOW_PRIVATE_HOSTS=true` turns this off on purpose
 
 ## Tests
 
@@ -489,7 +491,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-279 tests, about 20 seconds, no network and no Ollama needed. They cover the scoring formula by hand-calculated examples, every dashboard page and form, every API endpoint against the OpenAPI spec, file imports with good and broken files, sign-in and roles, and the full pipeline with the LLM off. GitHub Actions runs them on Python 3.10, 3.11 and 3.12 for every push and pull request, then scores the sample file from a clean checkout, lints the code and builds the Docker image.
+454 tests, about 25 seconds, no network and no Ollama needed. They cover the scoring formula by hand-calculated examples, every dashboard page and form, every API endpoint against the OpenAPI spec, file imports with good and broken files, sign-in and roles, and the full pipeline with the LLM off. GitHub Actions runs them on Python 3.10, 3.11 and 3.12 for every push and pull request, then scores the sample file from a clean checkout, lints the code and builds the Docker image.
 
 ## Limits
 

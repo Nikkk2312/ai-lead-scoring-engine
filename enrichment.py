@@ -12,6 +12,8 @@ import socket
 import hashlib
 import ipaddress
 import requests
+import urllib3
+from urllib.parse import urlsplit, urljoin
 from datetime import datetime
 from bs4 import BeautifulSoup
 from config import RATE_LIMIT, COMPETITORS, LLM_CONFIG, ALLOW_PRIVATE_HOSTS
@@ -77,12 +79,227 @@ def _rate_limit():
     _last_request_time = time.time()
 
 
+# ---------------------------------------------------------------------------
+# Safe fetching of URLs built from lead data
+#
+# A lead list is outside input. Its domains decide which hosts this program
+# calls, so every such fetch goes through safe_get() below:
+#   1. only http and https, no user names in the address, no bare IP addresses
+#   2. the host is resolved once and EVERY address it resolves to must be public
+#   3. the connection is made to the address that was checked, so a second DNS
+#      answer cannot swap the target (TLS still checks the certificate against
+#      the host name)
+#   4. redirects are not followed automatically: each Location goes through
+#      steps 1 to 3 again, at most MAX_REDIRECTS times
+#   5. the response is cut at MAX_RESPONSE_BYTES and read against a deadline
+# ---------------------------------------------------------------------------
+MAX_REDIRECTS = 3
+MAX_RESPONSE_BYTES = 2_000_000
+REDIRECT_CODES = (301, 302, 303, 307, 308)
+
+# Addresses that cloud providers use for instance metadata. Most already count
+# as link-local or private; they are named here so the reason is clear.
+METADATA_ADDRESSES = frozenset(ipaddress.ip_address(a) for a in (
+    "169.254.169.254", "169.254.170.2", "100.100.100.200", "192.0.0.192", "fd00:ec2::254",
+))
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+class BlockedHost(Exception):
+    """A fetch was refused: the address is not a public web address."""
+
+
+def _resolve(host: str, port: int) -> list[str]:
+    """Every address the host name resolves to (IPv4 and IPv6), as strings."""
+    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    seen = []
+    for info in infos:
+        address = info[4][0].split("%")[0]
+        if address not in seen:
+            seen.append(address)
+    return seen
+
+
+def address_problem(address: str) -> str | None:
+    """None when an IP address is a public one, else a short reason it is refused."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return "Not an IP address"
+    # An IPv6 address can carry an IPv4 one inside it. Check the inner address as well.
+    inner = []
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            inner.append(ip.ipv4_mapped)
+        if ip.sixtofour:
+            inner.append(ip.sixtofour)
+        if ip.teredo:
+            inner.extend(ip.teredo)
+        if ip in _NAT64:
+            inner.append(ipaddress.ip_address(int(ip) & 0xFFFFFFFF))
+    candidates = [ip] + inner
+    if any(candidate in METADATA_ADDRESSES for candidate in candidates):
+        return "Domain points at a cloud metadata address"
+    for candidate in candidates:
+        if (candidate.is_private or candidate.is_loopback or candidate.is_link_local or candidate.is_reserved
+                or candidate.is_multicast or candidate.is_unspecified or not candidate.is_global
+                or getattr(candidate, "is_site_local", False)):     # fec0::/10, which Python still counts as global
+            return "Domain points at a private network address"
+    return None
+
+
+def checked_addresses(host: str, port: int = 443) -> list[str]:
+    """
+    Resolve a host name once and return its addresses, all of them checked.
+    Raises BlockedHost when the name is not usable or any address is not public.
+    """
+    host = (host or "").strip().lower().rstrip(".")
+    is_ip = True
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        is_ip = False
+    if ALLOW_PRIVATE_HOSTS:
+        if is_ip:
+            return [host.strip("[]")]
+    else:
+        if is_ip:
+            raise BlockedHost("An IP address is not a company domain")
+        if not host or "." not in host:
+            raise BlockedHost("Not a valid domain name")
+    try:
+        addresses = _resolve(host, port)
+    except (socket.gaierror, UnicodeError):
+        raise BlockedHost("Domain does not resolve (no such website)")
+    if not addresses:
+        raise BlockedHost("Domain does not resolve (no such website)")
+    if not ALLOW_PRIVATE_HOSTS:
+        for address in addresses:
+            problem = address_problem(address)
+            if problem:
+                raise BlockedHost(problem)
+    return addresses
+
+
+def check_public_host(domain: str) -> str | None:
+    """
+    Return None when the domain points at a public address, else a short reason.
+    This stops a lead list (or a web upload) from making the server call
+    machines on its own private network. The fetch itself checks again and
+    connects to the address it checked (see safe_get).
+    """
+    if ALLOW_PRIVATE_HOSTS:
+        return None
+    try:
+        checked_addresses(domain)
+    except BlockedHost as blocked:
+        return str(blocked)
+    return None
+
+
+def _pinned_request(scheme: str, host: str, port: int, address: str, target: str,
+                    timeout: float, headers: dict) -> tuple[int, dict, bytes]:
+    """
+    One GET to a fixed IP address, sent as a request for the given host name.
+    Returns (status, headers, body). Redirects are never followed here.
+    """
+    limits = urllib3.Timeout(connect=min(timeout, 8), read=timeout)
+    if scheme == "https":
+        import certifi
+        pool = urllib3.HTTPSConnectionPool(
+            address, port, timeout=limits, retries=False, maxsize=1,
+            cert_reqs="CERT_REQUIRED", ca_certs=certifi.where(),
+            server_hostname=host, assert_hostname=host,
+        )
+        default_port = 443
+    else:
+        pool = urllib3.HTTPConnectionPool(address, port, timeout=limits, retries=False, maxsize=1)
+        default_port = 80
+    send = dict(headers)
+    send["Host"] = host if port == default_port else f"{host}:{port}"
+    send.setdefault("Accept-Encoding", "gzip, deflate")
+    deadline = time.time() + timeout + 10
+    try:
+        raw = pool.urlopen("GET", target, headers=send, redirect=False, retries=False,
+                           assert_same_host=False, preload_content=False)
+        try:
+            body = b""
+            if raw.status not in REDIRECT_CODES:
+                for chunk in raw.stream(65536, decode_content=True):
+                    body += chunk
+                    if len(body) >= MAX_RESPONSE_BYTES or time.time() > deadline:
+                        body = body[:MAX_RESPONSE_BYTES]
+                        break
+            return raw.status, dict(raw.headers), body
+        finally:
+            raw.close()
+    finally:
+        pool.close()
+
+
+def safe_get(url: str, timeout: float = 15, headers: dict = None) -> requests.Response:
+    """
+    GET a URL that was built from lead data, following the rules at the top of
+    this section. Raises BlockedHost when the address or a redirect is refused,
+    and requests.RequestException when the network call itself fails.
+    """
+    headers = headers or REQUEST_HEADERS
+    for _hop in range(MAX_REDIRECTS + 1):
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            raise BlockedHost("Not a valid web address")
+        if parts.scheme not in ("http", "https"):
+            raise BlockedHost("Only http and https addresses are fetched")
+        if parts.username or parts.password:
+            raise BlockedHost("Addresses with a user name in them are not fetched")
+        try:
+            host = (parts.hostname or "").encode("idna").decode("ascii")
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except (UnicodeError, ValueError):
+            raise BlockedHost("Not a valid web address")
+        addresses = checked_addresses(host, port)
+        # Prefer IPv4 when there is one: every address was checked, any of them is safe to use.
+        address = next((a for a in addresses if ":" not in a), addresses[0])
+        target = (parts.path or "/") + (("?" + parts.query) if parts.query else "")
+        try:
+            status, response_headers, body = _pinned_request(
+                parts.scheme, host, port, address, target, timeout, headers)
+        except (urllib3.exceptions.HTTPError, OSError) as failed:
+            raise requests.ConnectionError(str(failed)[:200])
+        location = next((v for k, v in response_headers.items() if k.lower() == "location"), None)
+        if status in REDIRECT_CODES and location:
+            # Header text arrives as Latin-1. A site that sends raw UTF-8 in Location means UTF-8.
+            try:
+                location = location.encode("latin-1").decode("utf-8")
+            except UnicodeError:
+                pass
+            try:
+                url = urljoin(url, location)
+            except ValueError:
+                raise BlockedHost("Not a valid web address")
+            continue
+        resp = requests.Response()
+        resp.status_code = status
+        resp.headers = requests.structures.CaseInsensitiveDict(response_headers)
+        resp._content = body
+        resp.url = url
+        resp.encoding = requests.utils.get_encoding_from_headers(resp.headers)
+        return resp
+    raise BlockedHost(f"Too many redirects (more than {MAX_REDIRECTS})")
+
+
 def _fetch_with_retry(url: str, max_retries: int = 2, timeout: int = 15) -> requests.Response | None:
-    """Feature 37: Retry on transient failure."""
+    """
+    Feature 37: Retry on transient failure.
+
+    Uses safe_get, so the address checks and the manual redirect handling apply
+    to every attempt. A refused address raises BlockedHost and is not retried.
+    """
     for attempt in range(max_retries + 1):
         _rate_limit()
         try:
-            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=timeout, allow_redirects=True)
+            resp = safe_get(url, timeout=timeout)
             if resp.status_code < 500:
                 return resp
         except requests.RequestException:
@@ -95,34 +312,6 @@ def _fetch_with_retry(url: str, max_retries: int = 2, timeout: int = 15) -> requ
 def is_reserved_domain(domain: str) -> bool:
     d = (domain or "").lower().rstrip(".")
     return d in ("localhost", "example.com", "example.org", "example.net") or d.endswith(RESERVED_TLDS)
-
-
-def check_public_host(domain: str) -> str | None:
-    """
-    Return None when the domain points at a public address, else a short reason.
-    This stops a lead list (or a web upload) from making the server call
-    machines on its own private network.
-    """
-    if ALLOW_PRIVATE_HOSTS:
-        return None
-    host = (domain or "").strip().lower()
-    if not host or "." not in host:
-        return "Not a valid domain name"
-    try:
-        ipaddress.ip_address(host)
-        return "An IP address is not a company domain"
-    except ValueError:
-        pass
-    try:
-        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-    except (socket.gaierror, UnicodeError):
-        return "Domain does not resolve (no such website)"
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
-                or ip.is_multicast or ip.is_unspecified):
-            return "Domain points at a private network address"
-    return None
 
 
 def _decode_body(resp: requests.Response) -> str:
@@ -151,13 +340,12 @@ def fetch_website(domain: str) -> dict:
     if is_reserved_domain(domain):
         result["error"] = "Sample or test domain (no live website)"
         return result
-    blocked = check_public_host(domain)
-    if blocked:
-        result["error"] = blocked
-        return result
-
     url = f"https://{domain}"
-    resp = _fetch_with_retry(url)
+    try:
+        resp = _fetch_with_retry(url)
+    except BlockedHost as blocked:
+        result["error"] = str(blocked)
+        return result
     if resp is not None:
         result["status"] = resp.status_code
         if resp.status_code == 200:
@@ -371,12 +559,17 @@ def scrape_careers(domain: str) -> dict:
     types named in the page text (at most 10).
     """
     result = {"jobs_count": 0, "signal": "none", "roles": [], "method": None}
+    if is_reserved_domain(domain):
+        return result
     give_up_at = time.time() + 12          # a slow site must not hold up the whole run
     for path in ["/careers", "/jobs", "/about/careers", "/company/careers"]:
         if time.time() > give_up_at:
             break
         url = f"https://{domain}{path}"
-        resp = _fetch_with_retry(url, max_retries=0, timeout=8)
+        try:
+            resp = _fetch_with_retry(url, max_retries=0, timeout=8)
+        except BlockedHost:
+            break       # the host or a redirect is not a public web address: stop here
         if resp is not None and resp.status_code == 200:
             html = _decode_body(resp)
             soup = BeautifulSoup(html, "html.parser")
