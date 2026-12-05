@@ -1,7 +1,6 @@
 """
 Features 35, 50: Slack/email run notifications, score-change alerts.
 """
-import json
 import smtplib
 import requests
 from email.mime.text import MIMEText

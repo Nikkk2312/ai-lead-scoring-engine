@@ -5,7 +5,6 @@ org-chart inference, email verification.
 import re
 import json
 import socket
-import smtplib
 import requests
 from config import LLM_CONFIG
 

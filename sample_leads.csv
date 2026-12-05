@@ -1,41 +1,41 @@
-company_name,domain
-Stripe,stripe.com
-Notion,notion.so
-Datadog,datadoghq.com
-Figma,figma.com
-Vercel,vercel.com
-GitLab,gitlab.com
-Wise,wise.com
-Atlassian,atlassian.com
-Razorpay,razorpay.com
-UiPath,uipath.com
-Canva,canva.com
-Checkout.com,checkout.com
-Zapier,zapier.com
-Calendly,calendly.com
-Airtable,airtable.com
-Miro,miro.com
-Linear,linear.app
-Webflow,webflow.com
-Personio,personio.com
-Deel,deel.com
-Postman,postman.com
-Grab,grab.com
-Contentful,contentful.com
-Rappi,rappi.com
-Wiz,wiz.io
-Mercado Libre,mercadolibre.com
-N26,n26.com
-Loom,loom.com
-Mailchimp,mailchimp.com
-Squarespace,squarespace.com
-Freshworks,freshworks.com
-Sage Group,sage.com
-Tata Consultancy Services,tcs.com
-Naver,naver.com
-Xero,xero.com
-Baidu,baidu.com
-Flipkart,flipkart.com
-Booking Holdings,booking.com
-BYJU'S,byjus.com
-Zalando,zalando.com
+company_name,domain,hq_country,industry,founding_year,employee_estimate,description
+Brightloop Analytics,brightloop.example,United States,software,2016,201-500,Revenue analytics platform that helps growth teams at scale see which accounts will close this quarter.
+Quillstack,quillstack.example,United Kingdom,saas,2018,51-200,Document automation platform for legal and finance teams that need contracts out the door faster.
+Harborline Pay,harborlinepay.example,United States,fintech,2014,501-1000,Payments infrastructure platform that lets enterprise finance teams move money across 40 countries.
+Tidewater Cloud,tidewatercloud.example,Germany,cloud,2015,201-500,Cloud infrastructure platform for teams that want European hosting with enterprise support.
+Lumenridge AI,lumenridge.example,Canada,artificial intelligence,2019,51-200,AI platform that forecasts demand for retail and supply teams so they can plan growth with less waste.
+Pebblecart,pebblecart.example,Australia,e-commerce,2017,201-500,E-commerce platform that helps independent brands scale online stores across Australia and New Zealand.
+Fernway Systems,fernway.example,United States,software,2012,501-1000,"Field service platform for enterprise teams that manage technicians, parts and customer visits at scale."
+Siltstone Data,siltstonedata.example,United Kingdom,data,2016,201-500,Data infrastructure platform that moves events from apps to warehouses without custom pipelines.
+Oakframe Automation,oakframe.example,Germany,automation,2015,201-500,Workflow automation platform that connects finance and operations tools for mid-size manufacturers.
+Kestrelworks,kestrelworks.example,United States,saas,2017,201-500,Customer success platform that helps subscription businesses keep and grow enterprise accounts.
+Larkspur Ledger,larkspurledger.example,Canada,fintech,2018,51-200,Accounting automation platform for small finance teams that want month-end close done in days.
+Mapleforge Software,mapleforge.example,Canada,software,2013,501-1000,"Procurement platform that helps enterprise buyers manage suppliers, contracts and spend."
+Mossgate Software,mossgate.example,United States,software,2009,1001-5000,Project planning software used by agencies and in-house teams.
+Bluefern Health,bluefernhealth.example,United States,healthtech,2016,201-500,Patient scheduling software that helps clinics cut no-shows and fill open slots.
+Cinderpeak Labs,cinderpeak.example,Netherlands,saas,2019,11-50,Developer tools startup that makes feature rollouts safer for small engineering teams.
+Wavelength Learning,wavelengthlearning.example,India,edtech,2015,501-1000,Corporate training platform that helps enterprise teams build skills through live workshops.
+Sablemoor Logistics,sablemoor.example,United Kingdom,logistics,2011,201-500,Freight management company with a digital booking product for UK shippers.
+Ironbark Security,ironbarksecurity.example,Australia,cybersecurity,2014,201-500,Identity security software that protects enterprise workforces from account takeover.
+Thistledown Apps,thistledown.example,United Kingdom,saas,2021,11-50,Booking tools for small studios and clinics.
+Glasswing Media,glasswingmedia.example,United States,digital,2013,51-200,Digital media company that publishes trade newsletters for operations leaders.
+Redwillow Travel,redwillow.example,Spain,internet,2010,201-500,Online travel booking company for city breaks across southern Europe.
+Elmhurst People,elmhurstpeople.example,Germany,saas,2016,201-500,HR software for mid-size companies in Germany and Austria.
+Cobaltline Mobility,cobaltline.example,Singapore,technology,2017,501-1000,Mobility technology company that runs fleet software for delivery operators in Southeast Asia.
+Hollowpine Games,hollowpine.example,Sweden,software,2018,51-200,Tools for small game studios that want faster builds.
+Quartzlane Insurance,quartzlane.example,United States,insurance,2015,201-500,Insurance provider with a digital quoting product for small businesses.
+Amberfield Energy,amberfield.example,Canada,cleantech,2014,51-200,Energy monitoring hardware and software for commercial buildings.
+Verdanza Markets,verdanza.example,Brazil,e-commerce,2016,1001-5000,E-commerce marketplace connecting regional sellers with shoppers across Brazil.
+Juneberry Finance,juneberryfinance.example,United States,fintech,2020,51-200,Expense cards and spend controls for growing finance teams.
+Greywick Mills,greywickmills.example,United States,manufacturing,1958,10001+,Family-owned textile mill group.
+Oldferry Hardware,oldferryhardware.example,United Kingdom,retail,1974,11-50,Hardware shop serving trades and households.
+Norgate Freight,norgatefreight.example,Poland,logistics,1990,501-1000,
+Bramblewick Bakery,bramblewick.example,United States,food,2011,1-10,Small-batch bakery with an online shop.
+Halcyon Dice Group,halcyondice.example,Malta,gambling,2012,201-500,Operator of online casino games.
+Ashfen Legal,ashfenlegal.example,United Kingdom,legal,1985,,Commercial law firm.
+Sunmoor Farms,sunmoorfarms.example,New Zealand,agriculture,1996,51-200,Dairy farm cooperative.
+Kiteline Print,kitelineprint.example,India,printing,2005,,
+Tallowmere Textiles,tallowmere.example,Bangladesh,textiles,2001,5001-10000,
+Pinewharf Builders,pinewharf.example,Canada,construction,1998,201-500,Commercial building contractor.
+Coralbight Resorts,coralbight.example,Thailand,hospitality,2008,501-1000,Beach resort operator with four properties.
+Marlowfinch Architects,marlowfinch.example,Ireland,architecture,,11-50,Architecture practice for homes and small offices.

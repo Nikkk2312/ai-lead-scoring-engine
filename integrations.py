@@ -3,11 +3,9 @@ Features 71-77: CRM push (HubSpot), Apollo provider toggle,
 sequencer hand-off, calendar link, Zapier/Make export, Google Sheets two-way sync.
 """
 import json
-import csv
 import requests
-from io import StringIO
 from pathlib import Path
-from config import HUBSPOT_API_KEY, APOLLO_API_KEY, GOOGLE_SERVICE_ACCOUNT_FILE, GOOGLE_OAUTH_CLIENT_FILE, GOOGLE_SHEET_ID
+from config import HUBSPOT_API_KEY, APOLLO_API_KEY, GOOGLE_OAUTH_CLIENT_FILE, GOOGLE_SHEET_ID
 
 
 # ---------------------------------------------------------------------------
@@ -160,16 +158,16 @@ def export_to_webhook(leads: list[dict], webhook_url: str) -> dict:
             "total_leads": len(leads),
             "leads": [
                 {
-                    "company_name": l.get("company_name"),
-                    "domain": l.get("domain"),
-                    "score": l.get("total_score"),
-                    "tier": l.get("tier"),
-                    "industry": l.get("industry_classified") or l.get("industry"),
-                    "hq_country": l.get("hq_country"),
-                    "key_signal": l.get("key_signal"),
-                    "outreach_line": l.get("outreach_line", ""),
+                    "company_name": lead.get("company_name"),
+                    "domain": lead.get("domain"),
+                    "score": lead.get("total_score"),
+                    "tier": lead.get("tier"),
+                    "industry": lead.get("industry_classified") or lead.get("industry"),
+                    "hq_country": lead.get("hq_country"),
+                    "key_signal": lead.get("key_signal"),
+                    "outreach_line": lead.get("outreach_line", ""),
                 }
-                for l in leads
+                for lead in leads
             ],
         }
         resp = requests.post(webhook_url, json=payload, timeout=15)
@@ -449,23 +447,23 @@ def _parse_employee_count(estimate: str) -> int | None:
 def export_leads_json(leads: list[dict]) -> str:
     """Export leads as JSON string for API/webhook consumption."""
     export = []
-    for l in leads:
+    for lead in leads:
         export.append({
-            "company_name": l.get("company_name"),
-            "domain": l.get("domain"),
-            "total_score": l.get("total_score"),
-            "tier": l.get("tier"),
-            "rule_score": l.get("rule_score"),
-            "soft_score": l.get("soft_score"),
-            "confidence": l.get("confidence"),
-            "industry": l.get("industry_classified") or l.get("industry"),
-            "hq_country": l.get("hq_country"),
-            "founding_year": l.get("founding_year"),
-            "employee_estimate": l.get("employee_estimate"),
-            "tech_stack": l.get("tech_stack"),
-            "key_signal": l.get("key_signal"),
-            "reasoning": l.get("reasoning"),
-            "outreach_line": l.get("outreach_line"),
-            "next_action": l.get("next_action"),
+            "company_name": lead.get("company_name"),
+            "domain": lead.get("domain"),
+            "total_score": lead.get("total_score"),
+            "tier": lead.get("tier"),
+            "rule_score": lead.get("rule_score"),
+            "soft_score": lead.get("soft_score"),
+            "confidence": lead.get("confidence"),
+            "industry": lead.get("industry_classified") or lead.get("industry"),
+            "hq_country": lead.get("hq_country"),
+            "founding_year": lead.get("founding_year"),
+            "employee_estimate": lead.get("employee_estimate"),
+            "tech_stack": lead.get("tech_stack"),
+            "key_signal": lead.get("key_signal"),
+            "reasoning": lead.get("reasoning"),
+            "outreach_line": lead.get("outreach_line"),
+            "next_action": lead.get("next_action"),
         })
     return json.dumps(export, indent=2)

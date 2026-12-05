@@ -7,15 +7,22 @@ import sqlite3
 import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path
-from config import DB_FILE, CACHE_TTL_HOURS, ADMIN_USERNAME, ADMIN_PASSWORD
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from config import CACHE_TTL_HOURS, ADMIN_USERNAME, ADMIN_PASSWORD, resolve_db_path
+
+_LIST_FIELDS = ("tech_stack", "event_mentions", "intent_signals", "competitor_tech")
 
 
 def get_db_path() -> str:
-    return str(Path(__file__).parent / DB_FILE)
+    """Path of the SQLite file. Follows DATABASE_URL (see config.resolve_db_path)."""
+    return resolve_db_path()
 
 
 def get_connection():
-    conn = sqlite3.connect(get_db_path())
+    path = Path(get_db_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -209,17 +216,59 @@ def init_db():
     """)
     conn.commit()
 
+    # Columns added after the first release. Older database files get them here.
+    _ensure_column(conn, "scores", "llm_used", "INTEGER DEFAULT 1")
+    _ensure_column(conn, "companies", "signal_flags", "TEXT DEFAULT '{}'")
+    conn.commit()
+
     # Create default admin user if no users exist
     existing = conn.execute("SELECT COUNT(*) as cnt FROM users").fetchone()
     if existing["cnt"] == 0:
-        pw_hash = hashlib.sha256(ADMIN_PASSWORD.encode()).hexdigest()
+        pw_hash = hash_password(ADMIN_PASSWORD)
         conn.execute(
             "INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')",
             (ADMIN_USERNAME, pw_hash),
         )
         conn.commit()
+    elif ADMIN_PASSWORD != "changeme":
+        # The owner set a real password in .env after the first run. Replace the
+        # default login so "admin / changeme" stops working. A password changed
+        # on the Users page is left alone.
+        row = conn.execute("SELECT id, password_hash FROM users WHERE username=?", (ADMIN_USERNAME,)).fetchone()
+        if row and verify_password(row["password_hash"], "changeme"):
+            conn.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(ADMIN_PASSWORD), row["id"]))
+            conn.commit()
 
     conn.close()
+
+
+def _ensure_column(conn, table: str, column: str, definition: str):
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+# --- Passwords ---
+
+def hash_password(password: str) -> str:
+    """Salted, slow-by-design hash (Werkzeug's default method, scrypt)."""
+    return generate_password_hash(password)
+
+
+def _is_legacy_hash(stored: str) -> bool:
+    """Early versions stored a bare SHA-256 hex digest with no salt."""
+    return len(stored) == 64 and all(c in "0123456789abcdef" for c in stored)
+
+
+def verify_password(stored: str, password: str) -> bool:
+    if not stored:
+        return False
+    if _is_legacy_hash(stored):
+        return hashlib.sha256(password.encode()).hexdigest() == stored
+    try:
+        return check_password_hash(stored, password)
+    except ValueError:
+        return False
 
 
 # --- Run management (Feature 31) ---
@@ -272,7 +321,7 @@ def upsert_company(data: dict) -> int:
         "tech_stack", "founding_year", "hq_country", "industry", "industry_classified",
         "employee_estimate", "description", "social_linkedin", "social_twitter",
         "favicon_url", "email_pattern", "careers_jobs_count", "careers_signal",
-        "event_mentions", "intent_signals", "competitor_tech", "enriched_at",
+        "event_mentions", "intent_signals", "competitor_tech", "signal_flags", "enriched_at",
     ]
 
     if existing:
@@ -301,31 +350,60 @@ def get_company(domain: str) -> dict | None:
     conn.close()
     if not row:
         return None
+    return _parse_company_row(row)
+
+
+def _parse_company_row(row) -> dict:
     d = dict(row)
-    for key in ("tech_stack", "event_mentions", "intent_signals", "competitor_tech"):
-        if d.get(key) and isinstance(d[key], str):
-            try:
-                d[key] = json.loads(d[key])
-            except json.JSONDecodeError:
-                d[key] = []
+    for key in _LIST_FIELDS:
+        d[key] = _loads(d.get(key), [])
+    d["signal_flags"] = _loads(d.get("signal_flags"), {})
     return d
+
+
+def _loads(value, default):
+    """Parse a JSON column. Returns the default for empty or broken values."""
+    if isinstance(value, type(default)):
+        return value
+    if not value or not isinstance(value, str):
+        return default
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return default
+    return parsed if isinstance(parsed, type(default)) else default
 
 
 def get_all_companies() -> list[dict]:
     conn = get_connection()
     rows = conn.execute("SELECT * FROM companies ORDER BY company_name").fetchall()
     conn.close()
-    results = []
-    for row in rows:
-        d = dict(row)
-        for key in ("tech_stack", "event_mentions", "intent_signals", "competitor_tech"):
-            if d.get(key) and isinstance(d[key], str):
-                try:
-                    d[key] = json.loads(d[key])
-                except json.JSONDecodeError:
-                    d[key] = []
-        results.append(d)
-    return results
+    return [_parse_company_row(row) for row in rows]
+
+
+def delete_company(domain: str) -> dict:
+    """Remove a company and everything stored about it. Returns what was removed."""
+    conn = get_connection()
+    row = conn.execute("SELECT id FROM companies WHERE domain=?", (domain,)).fetchone()
+    if not row:
+        conn.close()
+        return {"found": False}
+    cid = row["id"]
+    removed = {"found": True}
+    removed["scores"] = conn.execute("DELETE FROM scores WHERE company_id=?", (cid,)).rowcount
+    removed["contacts"] = conn.execute("DELETE FROM contacts WHERE company_id=?", (cid,)).rowcount
+    removed["score_history"] = conn.execute("DELETE FROM score_history WHERE domain=?", (domain,)).rowcount
+    removed["feedback"] = conn.execute("DELETE FROM feedback WHERE domain=?", (domain,)).rowcount
+    removed["errors"] = conn.execute("DELETE FROM errors WHERE domain=?", (domain,)).rowcount
+    conn.execute("DELETE FROM companies WHERE id=?", (cid,))
+    for wl in conn.execute("SELECT id, domains FROM watchlists").fetchall():
+        domains = _loads(wl["domains"], [])
+        if domain in domains:
+            domains.remove(domain)
+            conn.execute("UPDATE watchlists SET domains=? WHERE id=?", (json.dumps(domains), wl["id"]))
+    conn.commit()
+    conn.close()
+    return removed
 
 
 # --- Score management (Features 28, 67) ---
@@ -338,8 +416,8 @@ def save_score(company_id: int, run_id: int, score_data: dict):
            synthesis, outreach_line, next_action, objections, target_persona, sources,
            fit_score, fit_score_pct, engagement_score, engagement_score_pct,
            intent_score, intent_score_pct, buying_stage, fit_grade, engagement_grade,
-           matrix_cell, top_positive_factors, top_negative_factors)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           matrix_cell, top_positive_factors, top_negative_factors, llm_used)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             company_id, run_id,
             score_data.get("icp_name", "default"),
@@ -369,43 +447,84 @@ def save_score(company_id: int, run_id: int, score_data: dict):
             score_data.get("matrix_cell", "C3"),
             _serialize(score_data.get("top_positive_factors", [])),
             _serialize(score_data.get("top_negative_factors", [])),
+            1 if score_data.get("llm_used", True) else 0,
         ),
     )
     conn.commit()
     conn.close()
 
 
+_SCORE_SELECT = """SELECT s.*, c.company_name, c.domain, c.hq_country, c.industry,
+           c.industry_classified, c.website_status, c.enriched_at,
+           c.founding_year, c.tech_stack, c.employee_estimate, c.description,
+           c.social_linkedin, c.social_twitter, c.favicon_url, c.email_pattern,
+           c.careers_jobs_count, c.competitor_tech, c.event_mentions, c.intent_signals
+           FROM scores s JOIN companies c ON s.company_id = c.id"""
+
+
 def get_scores_for_run(run_id: int) -> list[dict]:
     conn = get_connection()
     rows = conn.execute(
-        """SELECT s.*, c.company_name, c.domain, c.hq_country, c.industry,
-           c.founding_year, c.tech_stack, c.employee_estimate, c.description,
-           c.social_linkedin, c.social_twitter, c.favicon_url, c.email_pattern,
-           c.careers_jobs_count
-           FROM scores s JOIN companies c ON s.company_id = c.id
-           WHERE s.run_id=? ORDER BY s.total_score DESC""",
+        _SCORE_SELECT + " WHERE s.run_id=? ORDER BY s.total_score DESC, s.id",
         (run_id,),
     ).fetchall()
     conn.close()
     return [_parse_score_row(r) for r in rows]
 
 
-def get_latest_scores(icp_name: str = "default") -> list[dict]:
+def get_latest_scores(icp_name: str | None = "default") -> list[dict]:
+    """
+    The newest score for every company. Pass an ICP name to see that profile
+    only, or None for the newest score of each company whatever the profile.
+    """
     conn = get_connection()
+    if icp_name is None:
+        rows = conn.execute(
+            _SCORE_SELECT + """ WHERE s.id IN (SELECT MAX(id) FROM scores GROUP BY company_id)
+               ORDER BY s.total_score DESC, c.company_name""").fetchall()
+        conn.close()
+        return [_parse_score_row(r) for r in rows]
     rows = conn.execute(
-        """SELECT s.*, c.company_name, c.domain, c.hq_country, c.industry,
-           c.founding_year, c.tech_stack, c.employee_estimate, c.description,
-           c.social_linkedin, c.social_twitter, c.favicon_url, c.email_pattern,
-           c.careers_jobs_count
-           FROM scores s JOIN companies c ON s.company_id = c.id
-           WHERE s.icp_name=? AND s.id IN (
+        _SCORE_SELECT + """ WHERE s.icp_name=? AND s.id IN (
                SELECT MAX(id) FROM scores WHERE icp_name=? GROUP BY company_id
            )
-           ORDER BY s.total_score DESC""",
+           ORDER BY s.total_score DESC, c.company_name""",
         (icp_name, icp_name),
     ).fetchall()
     conn.close()
     return [_parse_score_row(r) for r in rows]
+
+
+def get_scored_icps() -> list[str]:
+    """Names of the ICP profiles that have at least one score."""
+    conn = get_connection()
+    rows = conn.execute("SELECT DISTINCT icp_name FROM scores ORDER BY icp_name").fetchall()
+    conn.close()
+    return [r["icp_name"] for r in rows if r["icp_name"]]
+
+
+def get_all_score_history(limit: int = 20000) -> list[dict]:
+    """Every score history row, oldest first (for the velocity page)."""
+    conn = get_connection()
+    rows = conn.execute("SELECT * FROM score_history ORDER BY id LIMIT ?", (limit,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_latest_feedback_by_domain() -> dict:
+    """{domain: feedback_type} using the newest accept or reject per lead."""
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT domain, feedback_type FROM feedback WHERE feedback_type IN ('accept','reject') ORDER BY id").fetchall()
+    conn.close()
+    return {r["domain"]: r["feedback_type"] for r in rows}
+
+
+def delete_setting(key: str):
+    conn = get_connection()
+    conn.execute("DELETE FROM score_settings WHERE setting_key=?", (key,))
+    conn.commit()
+    conn.close()
 
 
 def get_company_score_history(domain: str) -> list[dict]:
@@ -419,14 +538,33 @@ def get_company_score_history(domain: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def record_score_history(domain: str, total_score: int, tier: str, icp_name: str = "default"):
+def record_score_history(domain: str, total_score: int, tier: str, icp_name: str = "default",
+                         score_data: dict = None):
+    d = score_data or {}
     conn = get_connection()
     conn.execute(
-        "INSERT INTO score_history (domain, total_score, tier, icp_name) VALUES (?, ?, ?, ?)",
-        (domain, total_score, tier, icp_name),
+        """INSERT INTO score_history (domain, total_score, tier, icp_name, fit_score_pct,
+           engagement_score_pct, intent_score_pct, buying_stage, matrix_cell)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (domain, total_score, tier, icp_name, d.get("fit_score_pct", 0),
+         d.get("engagement_score_pct", 0), d.get("intent_score_pct", 0),
+         d.get("buying_stage", "Target"), d.get("matrix_cell", "C3")),
     )
     conn.commit()
     conn.close()
+
+
+def update_score_totals(rows: list[dict]) -> int:
+    """Write recomputed totals back (used when weights or tier thresholds change)."""
+    conn = get_connection()
+    for r in rows:
+        conn.execute(
+            "UPDATE scores SET total_score=?, tier=?, buying_stage=? WHERE id=?",
+            (r["total_score"], r["tier"], r["buying_stage"], r["id"]),
+        )
+    conn.commit()
+    conn.close()
+    return len(rows)
 
 
 # --- Error logging (Feature 33) ---
@@ -484,8 +622,12 @@ def cleanup_cache():
 
 # --- Watchlists (Feature 51) ---
 
-def create_watchlist(name: str, description: str = "", domains: list[str] = None) -> int:
+def create_watchlist(name: str, description: str = "", domains: list[str] = None) -> int | None:
+    """Create a watchlist. Returns its id, or None when the name is already taken."""
     conn = get_connection()
+    if conn.execute("SELECT 1 FROM watchlists WHERE name=?", (name,)).fetchone():
+        conn.close()
+        return None
     cur = conn.execute(
         "INSERT INTO watchlists (name, description, domains) VALUES (?, ?, ?)",
         (name, description, json.dumps(domains or [])),
@@ -508,15 +650,19 @@ def get_watchlists() -> list[dict]:
     return results
 
 
-def add_to_watchlist(name: str, domains: list[str]):
+def add_to_watchlist(name: str, domains: list[str]) -> bool:
+    """Add domains to a watchlist. Returns False when the watchlist does not exist."""
     conn = get_connection()
     row = conn.execute("SELECT domains FROM watchlists WHERE name=?", (name,)).fetchone()
-    if row:
-        existing = json.loads(row["domains"]) if row["domains"] else []
-        updated = list(set(existing + domains))
-        conn.execute("UPDATE watchlists SET domains=? WHERE name=?", (json.dumps(updated), name))
-        conn.commit()
+    if not row:
+        conn.close()
+        return False
+    existing = _loads(row["domains"], [])
+    updated = sorted(set(existing) | {d.strip().lower() for d in domains if d.strip()})
+    conn.execute("UPDATE watchlists SET domains=? WHERE name=?", (json.dumps(updated), name))
+    conn.commit()
     conn.close()
+    return True
 
 
 # --- Contacts (Feature 85-88) ---
@@ -560,12 +706,11 @@ def _parse_score_row(row) -> dict:
                 d[key] = json.loads(d[key])
             except json.JSONDecodeError:
                 d[key] = {}
-    for key in ("tech_stack",):
-        if d.get(key) and isinstance(d[key], str):
-            try:
-                d[key] = json.loads(d[key])
-            except json.JSONDecodeError:
-                d[key] = []
+    for key in _LIST_FIELDS + ("top_positive_factors", "top_negative_factors"):
+        if key in d:
+            d[key] = _loads(d.get(key), [])
+    if "llm_used" in d:
+        d["llm_used"] = bool(d["llm_used"]) if d["llm_used"] is not None else True
     return d
 
 
@@ -617,19 +762,25 @@ def update_lead_stage(domain: str, stage: str) -> bool:
 
 def authenticate_user(username: str, password: str) -> dict | None:
     """Verify username/password. Returns user dict or None."""
-    pw_hash = hashlib.sha256(password.encode()).hexdigest()
     conn = get_connection()
-    row = conn.execute(
-        "SELECT * FROM users WHERE username=? AND password_hash=?",
-        (username, pw_hash),
-    ).fetchone()
+    row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    if not row or not verify_password(row["password_hash"], password):
+        conn.close()
+        return None
+    if _is_legacy_hash(row["password_hash"]):
+        # Upgrade an old unsalted hash the first time the user logs in.
+        conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                     (hash_password(password), row["id"]))
+        conn.commit()
     conn.close()
-    return dict(row) if row else None
+    user = dict(row)
+    user.pop("password_hash", None)
+    return user
 
 
 def create_user(username: str, password: str, role: str = "viewer") -> bool:
     """Create a new user. Returns True on success."""
-    pw_hash = hashlib.sha256(password.encode()).hexdigest()
+    pw_hash = hash_password(password)
     conn = get_connection()
     try:
         conn.execute(
@@ -651,6 +802,14 @@ def get_user(username: str) -> dict | None:
     return dict(row) if row else None
 
 
+def get_password_hash(username: str) -> str:
+    """The stored password hash of a user, or '' when there is no such user."""
+    conn = get_connection()
+    row = conn.execute("SELECT password_hash FROM users WHERE username=?", (username,)).fetchone()
+    conn.close()
+    return row["password_hash"] if row else ""
+
+
 def list_users() -> list[dict]:
     conn = get_connection()
     rows = conn.execute("SELECT id, username, role, created_at FROM users ORDER BY id").fetchall()
@@ -659,11 +818,11 @@ def list_users() -> list[dict]:
 
 
 def change_password(username: str, new_password: str) -> bool:
-    pw_hash = hashlib.sha256(new_password.encode()).hexdigest()
+    pw_hash = hash_password(new_password)
     conn = get_connection()
-    conn.execute("UPDATE users SET password_hash=? WHERE username=?", (pw_hash, username))
+    cur = conn.execute("UPDATE users SET password_hash=? WHERE username=?", (pw_hash, username))
     conn.commit()
-    affected = conn.total_changes
+    affected = cur.rowcount
     conn.close()
     return affected > 0
 
@@ -700,8 +859,11 @@ def get_feedback_stats() -> dict:
     total = conn.execute("SELECT COUNT(*) as cnt FROM feedback").fetchone()["cnt"]
     accepts = conn.execute("SELECT COUNT(*) as cnt FROM feedback WHERE feedback_type='accept'").fetchone()["cnt"]
     rejects = conn.execute("SELECT COUNT(*) as cnt FROM feedback WHERE feedback_type='reject'").fetchone()["cnt"]
+    too_high = conn.execute("SELECT COUNT(*) as cnt FROM feedback WHERE feedback_type='too_high'").fetchone()["cnt"]
+    too_low = conn.execute("SELECT COUNT(*) as cnt FROM feedback WHERE feedback_type='too_low'").fetchone()["cnt"]
     conn.close()
     return {"total": total, "accepts": accepts, "rejects": rejects,
+            "too_high": too_high, "too_low": too_low,
             "accuracy_rate": round(accepts / max(total, 1) * 100, 1)}
 
 
@@ -718,11 +880,20 @@ def log_audit(username: str, action: str, entity_type: str = "",
     conn.close()
 
 
-def get_audit_log(limit: int = 100) -> list[dict]:
+def get_audit_log(limit: int = 100, action: str = None) -> list[dict]:
     conn = get_connection()
-    rows = conn.execute("SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    if action:
+        rows = conn.execute(
+            "SELECT * FROM audit_log WHERE action=? ORDER BY id DESC LIMIT ?", (action, limit)).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    results = []
+    for r in rows:
+        d = dict(r)
+        d["details"] = _loads(d.get("details"), {})
+        results.append(d)
+    return results
 
 
 # --- Score settings ---

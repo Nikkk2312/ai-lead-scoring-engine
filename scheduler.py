@@ -1,11 +1,9 @@
 """
 Features 48, 53, 54: Cron scheduler, webhook trigger, queue/batch manager.
 """
-import json
 import time
 import threading
 from datetime import datetime
-from pathlib import Path
 
 
 class BatchManager:
@@ -47,10 +45,11 @@ class BatchManager:
 class CronScheduler:
     """Feature 48: Schedule re-runs on a cron-like basis."""
 
-    def __init__(self):
+    def __init__(self, poll_seconds: float = 30.0):
         self._schedules = {}
         self._running = False
         self._thread = None
+        self._poll_seconds = poll_seconds   # how often the loop looks for work that is due
 
     def add_schedule(self, name: str, interval_hours: float, callback, args=None):
         """Add a scheduled task. Simple interval-based (not full cron)."""
@@ -92,7 +91,7 @@ class CronScheduler:
     def _run_loop(self):
         while self._running:
             now = time.time()
-            for name, schedule in self._schedules.items():
+            for name, schedule in list(self._schedules.items()):
                 if now >= schedule["next_run"]:
                     try:
                         print(f"[SCHEDULER] Running: {name}")
@@ -101,7 +100,11 @@ class CronScheduler:
                     except Exception as e:
                         print(f"[SCHEDULER] Error in {name}: {e}")
                     schedule["next_run"] = now + schedule["interval"]
-            time.sleep(30)  # Check every 30 seconds
+            # Sleep in short steps so stop() takes effect quickly
+            waited = 0.0
+            while self._running and waited < self._poll_seconds:
+                time.sleep(min(0.5, self._poll_seconds))
+                waited += 0.5
 
 
 class WebhookHandler:

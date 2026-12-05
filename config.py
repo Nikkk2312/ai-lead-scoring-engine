@@ -3,16 +3,46 @@ Features 24, 25, 26, 40: Configurable scoring weights, multiple ICP profiles,
 negative/disqualifier rules, secrets/config separation.
 """
 import os
+import secrets
+import sys
 from pathlib import Path
 
+BASE_DIR = Path(__file__).parent
+
 # Load .env if present
-_env_path = Path(__file__).parent / ".env"
+_env_path = BASE_DIR / ".env"
 if _env_path.exists():
-    for line in _env_path.read_text().splitlines():
+    for line in _env_path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             key, _, val = line.partition("=")
-            os.environ.setdefault(key.strip(), val.strip())
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            os.environ.setdefault(key.strip(), val)
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    """Read a whole number from the environment. A bad value falls back to the default."""
+    raw = os.getenv(name, "")
+    try:
+        return int(raw) if raw.strip() else default
+    except ValueError:
+        print(f"[CONFIG] {name}={raw!r} is not a whole number. Using {default}.", file=sys.stderr)
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "")
+    try:
+        return float(raw) if raw.strip() else default
+    except ValueError:
+        print(f"[CONFIG] {name}={raw!r} is not a number. Using {default}.", file=sys.stderr)
+        return default
 
 # --- Feature 40: Secrets/config separation ---
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -20,7 +50,7 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///lead_scorer.db")
 SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "")
 SMTP_HOST = os.getenv("SMTP_HOST", "")
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_PORT = _env_int("SMTP_PORT", 587)
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASS = os.getenv("SMTP_PASS", "")
 NOTIFY_EMAIL_TO = os.getenv("NOTIFY_EMAIL_TO", "")
@@ -31,11 +61,90 @@ GOOGLE_OAUTH_CLIENT_FILE = os.getenv("GOOGLE_OAUTH_CLIENT_FILE", "")
 GOOGLE_SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "")
 # Honor a generic PORT env var first so hosted platforms (HuggingFace Spaces,
 # Render, Railway, Codespaces, Heroku) that inject $PORT work out of the box.
-DASHBOARD_PORT = int(os.getenv("PORT", os.getenv("DASHBOARD_PORT", "5000")))
-DASHBOARD_SECRET_KEY = os.getenv("DASHBOARD_SECRET_KEY", "dev-secret-key")
+DASHBOARD_PORT = _env_int("PORT", _env_int("DASHBOARD_PORT", 5000))
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "changeme")
 CRON_EXPRESSION = os.getenv("CRON_EXPRESSION", "0 6 * * 1")
+
+# LLM reasoning: "auto" uses Ollama when it answers, "off" never calls it.
+LLM_ENABLED = os.getenv("LLM_ENABLED", "auto").strip().lower()
+# Optional key for the REST API. Empty means the API is open (fine for local use).
+API_KEY = os.getenv("API_KEY", "").strip()
+# Demo mode protects the shared login on a public demo (no password change, no user delete).
+# Public demo guard. On by default only on Render while the documented demo
+# login is still in use, so a visitor cannot lock everyone else out.
+ON_RENDER = os.getenv("RENDER", "").strip().lower() == "true"
+DEMO_MODE = _env_bool("DEMO_MODE", ON_RENDER and ADMIN_PASSWORD == "changeme")
+# Where the dashboard listens. Local runs stay on this machine only; a host
+# that sets PORT (Render, Docker and similar) needs every interface.
+DASHBOARD_HOST = os.getenv("DASHBOARD_HOST", "").strip() or (
+    "0.0.0.0" if (os.getenv("PORT") or ON_RENDER) else "127.0.0.1")
+# Limits for scoring started from the web (Import page and webhook).
+IMPORT_MAX_LEADS = _env_int("IMPORT_MAX_LEADS", 25)
+# Set to true only if you need to score hosts on a private network.
+ALLOW_PRIVATE_HOSTS = _env_bool("ALLOW_PRIVATE_HOSTS", False)
+
+
+def resolve_db_path(url: str | None = None) -> str:
+    """
+    Where the SQLite file lives.
+
+    DATABASE_URL can be:
+      sqlite:///lead_scorer.db        a file next to the code (the default)
+      sqlite:////app/data/leads.db    an absolute path (four slashes)
+      C:/data/leads.db or ./leads.db  a plain file path
+    Other databases (for example PostgreSQL) are not supported yet.
+    """
+    default = BASE_DIR / DB_FILE
+    url = (url if url is not None else DATABASE_URL).strip()
+    if not url:
+        return str(default)
+    if url.startswith("sqlite:///"):
+        raw = url[len("sqlite:///"):]
+    elif "://" in url:
+        scheme = url.split("://", 1)[0]
+        if scheme not in _WARNED_SCHEMES:
+            _WARNED_SCHEMES.add(scheme)
+            print(f"[CONFIG] DATABASE_URL uses '{scheme}', which is not supported yet. "
+                  f"Only SQLite works. Using {default} instead.", file=sys.stderr)
+        return str(default)
+    else:
+        raw = url
+    if not raw or raw == ":memory:":
+        return str(default)
+    path = Path(raw)
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return str(path)
+
+
+_WARNED_SCHEMES: set = set()
+_PLACEHOLDER_SECRETS = {"", "dev-secret-key", "demo-secret-key", "change-me-to-random-string"}
+
+
+def resolve_secret_key() -> str:
+    """
+    Session signing key for the dashboard.
+
+    If DASHBOARD_SECRET_KEY is unset or still a placeholder, a random key is
+    made once and kept in a file next to the database, so nobody runs with a
+    key that is printed in the docs.
+    """
+    key = os.getenv("DASHBOARD_SECRET_KEY", "").strip()
+    if key not in _PLACEHOLDER_SECRETS:
+        return key
+    key_file = Path(resolve_db_path()).parent / ".dashboard_secret"
+    try:
+        if key_file.exists():
+            saved = key_file.read_text(encoding="utf-8").strip()
+            if saved:
+                return saved
+        key = secrets.token_hex(32)
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        key_file.write_text(key, encoding="utf-8")
+        return key
+    except OSError:
+        return secrets.token_hex(32)
 
 # --- Feature 25: Multiple ICP Profiles ---
 ICPS = {
@@ -136,13 +245,13 @@ LLM_CONFIG = {
     "model": OLLAMA_MODEL,
     "base_url": OLLAMA_BASE_URL,
     "max_score": 40,
-    "timeout": 120,
+    "timeout": _env_int("LLM_TIMEOUT_SECONDS", 120),
 }
 
 # --- Tier thresholds (Feature 7: configurable) ---
 TIER_THRESHOLDS = {
-    "hot_min": int(os.getenv("TIER_HOT_MIN", "70")),
-    "warm_min": int(os.getenv("TIER_WARM_MIN", "40")),
+    "hot_min": _env_int("TIER_HOT_MIN", 70),
+    "warm_min": _env_int("TIER_WARM_MIN", 40),
 }
 TIERS = {
     "Hot": (TIER_THRESHOLDS["hot_min"], 100),
@@ -152,16 +261,16 @@ TIERS = {
 
 # --- Feature 1-4: Tri-dimensional scoring weights (Fit / Engagement / Intent) ---
 SCORE_DIMENSIONS = {
-    "fit_weight": float(os.getenv("SCORE_FIT_WEIGHT", "0.40")),
-    "engagement_weight": float(os.getenv("SCORE_ENGAGEMENT_WEIGHT", "0.35")),
-    "intent_weight": float(os.getenv("SCORE_INTENT_WEIGHT", "0.25")),
+    "fit_weight": _env_float("SCORE_FIT_WEIGHT", 0.40),
+    "engagement_weight": _env_float("SCORE_ENGAGEMENT_WEIGHT", 0.35),
+    "intent_weight": _env_float("SCORE_INTENT_WEIGHT", 0.25),
 }
 
 # --- Feature 5: Score decay config ---
 SCORE_DECAY = {
     "enabled": os.getenv("SCORE_DECAY_ENABLED", "true").lower() == "true",
-    "interval_days": int(os.getenv("SCORE_DECAY_INTERVAL_DAYS", "30")),
-    "rate": float(os.getenv("SCORE_DECAY_RATE", "0.10")),  # 10% per interval
+    "interval_days": _env_int("SCORE_DECAY_INTERVAL_DAYS", 30),
+    "rate": _env_float("SCORE_DECAY_RATE", 0.10),  # 10% per interval
     "mode": os.getenv("SCORE_DECAY_MODE", "linear"),  # linear or exponential
 }
 
@@ -220,3 +329,9 @@ COMPETITORS = [
 OUTPUT_FILE = "scored_leads.xlsx"
 OUTPUT_CSV = "scored_leads.csv"
 DB_FILE = "lead_scorer.db"
+
+# Share of the final score that comes from the rules when the LLM also scored the lead.
+RULES_SHARE = 0.7
+LLM_SHARE = 0.3
+
+DASHBOARD_SECRET_KEY = resolve_secret_key()

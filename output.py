@@ -101,11 +101,11 @@ def write_results(scored_leads: list[dict], output_path: str | None = None) -> s
     summary_row = len(sorted_leads) + 3
     ws.cell(row=summary_row, column=1, value="Summary").font = Font(bold=True, size=12)
 
-    hot_count = sum(1 for l in sorted_leads if l.get("tier") == "Hot")
-    warm_count = sum(1 for l in sorted_leads if l.get("tier") == "Warm")
-    cold_count = sum(1 for l in sorted_leads if l.get("tier") == "Cold")
-    avg_score = sum(l.get("total_score", 0) for l in sorted_leads) / max(len(sorted_leads), 1)
-    avg_conf = sum(l.get("confidence", 0) for l in sorted_leads) / max(len(sorted_leads), 1)
+    hot_count = sum(1 for lead in sorted_leads if lead.get("tier") == "Hot")
+    warm_count = sum(1 for lead in sorted_leads if lead.get("tier") == "Warm")
+    cold_count = sum(1 for lead in sorted_leads if lead.get("tier") == "Cold")
+    avg_score = sum(lead.get("total_score", 0) for lead in sorted_leads) / max(len(sorted_leads), 1)
+    avg_conf = sum(lead.get("confidence", 0) for lead in sorted_leads) / max(len(sorted_leads), 1)
 
     stats = [
         ("Hot", hot_count, "Hot"),

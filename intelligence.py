@@ -8,6 +8,7 @@ import requests
 from collections import Counter
 from config import LLM_CONFIG, ICPS
 from database import get_all_companies, get_latest_scores, get_connection
+from llm_engine import llm_available
 
 
 def find_look_alikes(target_domain: str, top_n: int = 5) -> list[dict]:
@@ -120,7 +121,10 @@ def dedupe_across_runs() -> dict:
 
 
 def map_account_hierarchy(company_name: str, domain: str) -> dict:
-    """Feature 81: Link subsidiaries to parents via LLM."""
+    """Feature 81: Link subsidiaries to parents via LLM. Needs the local LLM; says so when it is off."""
+    if not llm_available():
+        return {"parent_company": None, "subsidiaries": [], "is_independent": True,
+                "note": "LLM is off, so the company family was not looked up."}
     prompt = f"""Is {company_name} ({domain}) a subsidiary of a larger company, or does it own any subsidiaries?
 
 Respond with ONLY valid JSON:
@@ -180,6 +184,8 @@ def compute_embedding_similarity(text1: str, text2: str) -> float:
 
 
 def _get_embedding(text: str) -> list[float] | None:
+    if not llm_available():
+        return None     # no local LLM: answer at once, do not wait on a connection
     try:
         resp = requests.post(
             f"{LLM_CONFIG['base_url']}/api/embeddings",
@@ -210,12 +216,17 @@ def find_similar_by_embedding(target_domain: str, top_n: int = 5) -> list[dict]:
             break
     if not target or not target.get("description"):
         return []
+    # Needs the local LLM for the embeddings. The target is embedded once, not once per comparison.
+    target_embedding = _get_embedding(target["description"])
+    if not target_embedding:
+        return []
 
     results = []
     for c in companies:
         if c["domain"] == target_domain or not c.get("description"):
             continue
-        sim = compute_embedding_similarity(target["description"], c["description"])
+        other = _get_embedding(c["description"])
+        sim = _cosine_similarity(target_embedding, other) if other else 0.0
         if sim > 0.5:
             results.append({
                 "domain": c["domain"],
