@@ -4,7 +4,16 @@ info:
   description: |
     REST API for the AI-powered B2B lead scoring engine. Provides endpoints for
     retrieving scored leads, pipeline run history, health checks, and more.
-  version: 3.0.0
+
+    Who may call what:
+    - GET endpoints are open unless an API key is set. Once a key is set
+      (API_KEY in .env, or the Settings page), every call from outside the
+      dashboard must send it.
+    - POST endpoints change data. They always need a signed-in dashboard
+      session (admin or editor role) or a valid API key.
+    - /api/health and /api/openapi.yaml are always open.
+    - Calls are rate limited per address. Over the limit the answer is 429.
+  version: 3.1.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -12,6 +21,13 @@ info:
 servers:
   - url: http://localhost:5000
     description: Local development
+  - url: https://ai-lead-scoring-engine-63rl.onrender.com
+    description: Public demo (sample data, free hosting, can take a minute to wake)
+
+security:
+  - {}
+  - ApiKeyHeader: []
+  - ApiKeyQuery: []
 
 paths:
   /api/leads:
@@ -25,27 +41,60 @@ paths:
             type: string
             enum: [Hot, Warm, Cold]
           description: Filter by tier
+        - name: stage
+          in: query
+          schema:
+            type: string
+            enum: [Target, Awareness, Consideration, Decision, Purchase]
+          description: Filter by buying stage
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Text search in company name, domain, industry and key signal
+        - name: icp
+          in: query
+          schema:
+            type: string
+          description: Only scores made with this ICP profile. Left out, the newest score per company is returned.
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+          description: Most leads to return. Left out, all are returned.
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+          description: Leads to skip, for paging
       responses:
         "200":
-          description: Array of scored leads
+          description: Array of scored leads, best score first
+          headers:
+            X-Total-Count:
+              description: Number of leads that match the filters, before limit and offset
+              schema:
+                type: integer
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Lead"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /api/leads/{domain}:
     get:
       summary: Get single lead with full details
       operationId: getLeadDetail
       parameters:
-        - name: domain
-          in: path
-          required: true
-          schema:
-            type: string
-          example: stripe.com
+        - $ref: "#/components/parameters/Domain"
       responses:
         "200":
           description: Lead with company details and score
@@ -59,7 +108,45 @@ paths:
                   score:
                     $ref: "#/components/schemas/Lead"
         "404":
-          description: Lead not found
+          $ref: "#/components/responses/NotFound"
+
+  /api/leads/bulk:
+    post:
+      summary: Bulk lookup of stored scores by domain (up to 100)
+      operationId: bulkLeads
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domains]
+              properties:
+                domains:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+            example:
+              domains: [brightloop.example, quillstack.example]
+      responses:
+        "200":
+          description: One entry per domain asked for
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                  found:
+                    type: integer
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /api/runs:
     get:
@@ -67,7 +154,7 @@ paths:
       operationId: listRuns
       responses:
         "200":
-          description: Array of pipeline runs
+          description: The 50 newest runs
           content:
             application/json:
               schema:
@@ -75,26 +162,45 @@ paths:
                 items:
                   $ref: "#/components/schemas/Run"
 
-  /api/runs/{id}:
+  /api/runs/{run_id}:
     get:
       summary: Get run details with scores
       operationId: getRunDetail
       parameters:
-        - name: id
+        - name: run_id
           in: path
           required: true
           schema:
             type: integer
       responses:
         "200":
-          description: Run with scores and errors
+          description: Run with its scores and errors
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run:
+                    $ref: "#/components/schemas/Run"
+                  scores:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Lead"
+                  errors:
+                    type: array
+                    items:
+                      type: object
         "404":
-          description: Run not found
+          $ref: "#/components/responses/NotFound"
 
   /api/webhook:
     post:
-      summary: Trigger scoring via webhook
-      operationId: triggerWebhook
+      summary: Score new leads
+      description: |
+        Hand over a list of leads. They are scored in the background, one job
+        at a time. Follow the progress at /api/import/status. Compatible with
+        Zapier, Make and n8n.
+      operationId: webhook
       requestBody:
         required: true
         content:
@@ -107,20 +213,92 @@ paths:
                   type: array
                   items:
                     type: object
+                    required: [domain]
                     properties:
-                      domain:
-                        type: string
                       company_name:
                         type: string
+                      domain:
+                        type: string
+                icp:
+                  type: string
+                  description: ICP profile to score against. Default is "default".
+                fast:
+                  type: boolean
+                  description: Skip the news lookups
+            example:
+              leads:
+                - company_name: Brightloop Analytics
+                  domain: brightloop.example
       responses:
         "200":
-          description: Webhook accepted
+          description: The leads were accepted and scoring has started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [queued]
+                  leads_received:
+                    type: integer
+                  leads_accepted:
+                    type: integer
+                  notes:
+                    type: array
+                    items:
+                      type: string
+                  status_url:
+                    type: string
         "400":
-          description: Invalid payload
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Another scoring job is still running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/import/status:
+    get:
+      summary: Progress of the scoring job started by the webhook or the Import page
+      operationId: importStatus
+      responses:
+        "200":
+          description: Job state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum: [idle, running, done, failed]
+                  done:
+                    type: integer
+                  total:
+                    type: integer
+                  current:
+                    type: string
+                  run_id:
+                    type: [integer, "null"]
+                  hot:
+                    type: integer
+                  warm:
+                    type: integer
+                  cold:
+                    type: integer
+                  errors:
+                    type: integer
+                  message:
+                    type: string
 
   /api/feedback:
     post:
       summary: Submit lead feedback
+      description: Feedback is saved for review. It does not change the stored score.
       operationId: submitFeedback
       requestBody:
         required: true
@@ -137,20 +315,42 @@ paths:
                   enum: [accept, reject, too_high, too_low]
                 comment:
                   type: string
+            example:
+              domain: brightloop.example
+              feedback_type: accept
       responses:
         "200":
           description: Feedback recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  domain:
+                    type: string
+                  feedback_type:
+                    type: string
+                  original_score:
+                    type: integer
+                  suggested_score:
+                    type: integer
+                  note:
+                    type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/lead/{domain}/stage:
     post:
-      summary: Update a lead's buying stage (Kanban move)
+      summary: Move a lead to another buying stage
       operationId: updateLeadStage
       parameters:
-        - name: domain
-          in: path
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/Domain"
       requestBody:
         required: true
         content:
@@ -166,15 +366,18 @@ paths:
         "200":
           description: Stage updated
         "400":
-          description: Invalid domain or stage
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /api/health:
     get:
       summary: Health check
       operationId: healthCheck
+      security: []
       responses:
         "200":
-          description: Service health status
+          description: System is healthy
           content:
             application/json:
               schema:
@@ -182,10 +385,24 @@ paths:
                 properties:
                   status:
                     type: string
-                    enum: [healthy, unhealthy]
+                  db:
+                    type: object
                   timestamp:
                     type: string
                     format: date-time
+                  version:
+                    type: string
+                  demo_mode:
+                    type: boolean
+                  llm:
+                    type: object
+                    properties:
+                      "on":
+                        type: boolean
+                      model:
+                        type: string
+                      detail:
+                        type: string
 
   /api/stats:
     get:
@@ -193,17 +410,38 @@ paths:
       operationId: getStats
       responses:
         "200":
-          description: Database statistics
+          description: Row counts per table
 
   /api/export/csv:
     get:
       summary: Export leads as CSV
+      description: Takes the same tier, stage, q and icp filters as /api/leads.
       operationId: exportCsv
+      parameters:
+        - name: tier
+          in: query
+          schema:
+            type: string
+            enum: [Hot, Warm, Cold]
+        - name: stage
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: icp
+          in: query
+          schema:
+            type: string
       responses:
         "200":
-          description: CSV file download
+          description: CSV file
           content:
-            text/csv: {}
+            text/csv:
+              schema:
+                type: string
 
   /api/activity:
     get:
@@ -211,107 +449,187 @@ paths:
       operationId: getActivity
       responses:
         "200":
-          description: Recent activity events
+          description: The 30 newest events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    type:
+                      type: string
+                    message:
+                      type: string
+                    timestamp:
+                      type: string
+                    domain:
+                      type: string
+                    detail:
+                      type: string
 
   /api/demo:
     get:
       summary: Sanitized demo data
-      operationId: getDemoData
+      operationId: getDemo
       responses:
         "200":
-          description: Public-safe demo data
-
-  /api/leads/bulk:
-    post:
-      summary: Bulk lookup leads by domain array
-      operationId: bulkLeads
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [domains]
-              properties:
-                domains:
-                  type: array
-                  items:
-                    type: string
-                  maxItems: 100
-      responses:
-        "200":
-          description: Bulk lookup results
+          description: Scores with company names and domains masked
 
   /api/routing-rules:
     get:
-      summary: Lead routing assignments by tier and size
+      summary: Lead routing assignments
       operationId: getRoutingRules
       responses:
         "200":
-          description: Routing queues with assigned leads
+          description: Leads grouped into the hot_enterprise, hot_smb, warm_nurture and cold_monitor queues
 
   /api/gdpr/export/{domain}:
     get:
-      summary: GDPR data export for a domain
+      summary: Everything stored about one company
       operationId: gdprExport
       parameters:
-        - name: domain
-          in: path
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/Domain"
       responses:
         "200":
-          description: All stored data for the domain
+          description: Company record, current score, score history and feedback
         "404":
-          description: Domain not found
+          $ref: "#/components/responses/NotFound"
 
   /api/gdpr/delete/{domain}:
     post:
-      summary: GDPR deletion request for a domain
+      summary: Delete everything stored about one company
       operationId: gdprDelete
       parameters:
-        - name: domain
-          in: path
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/Domain"
       responses:
         "200":
-          description: Deletion request acknowledged
+          description: The company and all its scores, history, feedback and contacts were deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [deleted]
+                  domain:
+                    type: string
+                  removed:
+                    type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: On the public demo the built-in sample companies cannot be deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/sla:
     get:
-      summary: SLA monitoring and system health metrics
+      summary: Response time and last run age
       operationId: getSla
       responses:
         "200":
-          description: System health with response times
+          description: Database response time and the age of the last run
 
   /api/duplicates:
     get:
-      summary: Detect potential duplicate leads
+      summary: Possible duplicate companies
       operationId: getDuplicates
       responses:
         "200":
-          description: List of potential duplicates
+          description: Pairs with the same name or the same base domain
 
   /api/load-sample-data:
     post:
-      summary: Load 40 sample companies with pre-scored data
+      summary: Load demo data (40 companies)
+      description: The 40 built-in companies are made up. Their .example domains are not real websites.
       operationId: loadSampleData
       responses:
         "200":
           description: Sample data loaded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  companies:
+                    type: integer
+                  run_id:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/openapi.yaml:
+    get:
+      summary: This specification
+      operationId: getOpenApi
+      security: []
+      responses:
+        "200":
+          description: OpenAPI document
+          content:
+            text/yaml:
+              schema:
+                type: string
 
 components:
+  securitySchemes:
+    ApiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    ApiKeyQuery:
+      type: apiKey
+      in: query
+      name: api_key
+
+  parameters:
+    Domain:
+      name: domain
+      in: path
+      required: true
+      schema:
+        type: string
+      example: brightloop.example
+
+  responses:
+    BadRequest:
+      description: The request was not understood. The error text says what to change.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: An API key or a signed-in session is needed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Nothing is stored under that name
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
   schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+
     Lead:
       type: object
       properties:
         company_name:
           type: string
         domain:
+          type: string
+        icp_name:
           type: string
         total_score:
           type: integer
@@ -322,8 +640,21 @@ components:
           enum: [Hot, Warm, Cold]
         rule_score:
           type: integer
+          description: Fit points out of 60
+        fit_score:
+          type: integer
+          description: Fit points out of 60
+        engagement_score:
+          type: integer
+          description: Engagement points out of 40
+        intent_score:
+          type: integer
+          description: Intent points out of 30
         soft_score:
           type: integer
+          description: LLM score out of 40. 0 when the LLM was not used.
+        llm_used:
+          type: boolean
         confidence:
           type: number
           minimum: 0
@@ -374,7 +705,9 @@ components:
         employee_estimate:
           type: string
         tech_stack:
-          type: string
+          type: array
+          items:
+            type: string
         social_linkedin:
           type: string
 
