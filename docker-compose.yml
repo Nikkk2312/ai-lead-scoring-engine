@@ -5,8 +5,10 @@
 #   -> open http://localhost:5000  (login is pre-filled: admin / changeme)
 #
 # The LLM (Ollama) is OPTIONAL and OFF by default so the demo starts instantly.
-# To also run the local LLM for advanced enrichment:
+# Leads are still scored by the fit, engagement and intent rules without it.
+# To also run the local LLM for the reasoning notes:
 #   docker compose --profile llm up
+#   docker exec lead-scorer-ollama ollama pull llama3.1:8b
 
 services:
   lead-scorer:
@@ -18,7 +20,8 @@ services:
       - scorer_data:/app/data
     environment:
       - DASHBOARD_PORT=5000
-      - DASHBOARD_SECRET_KEY=${DASHBOARD_SECRET_KEY:-demo-secret-key}
+      # Leave empty to have a random key made and kept in the data volume
+      - DASHBOARD_SECRET_KEY=${DASHBOARD_SECRET_KEY:-}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-changeme}
       # Point at the optional Ollama service if you start the "llm" profile

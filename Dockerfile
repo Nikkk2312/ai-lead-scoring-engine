@@ -23,6 +23,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 
 ENV PYTHONUNBUFFERED=1
 ENV DATABASE_URL=sqlite:///data/lead_scorer.db
+# Inside a container the dashboard must listen on every interface
+ENV DASHBOARD_HOST=0.0.0.0
 
 # Default: run the dashboard
 CMD ["python", "main.py", "dashboard"]

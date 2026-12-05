@@ -7,14 +7,25 @@ REM ============================================================
 setlocal
 cd /d "%~dp0"
 
-set "PY=C:\Users\niket\AppData\Local\Programs\Python\Python311\python.exe"
-if not exist "%PY%" set "PY=python"
+REM Use the project's virtual environment when there is one, else Python on PATH.
+set "PY=python"
+if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
+where "%PY%" >nul 2>nul
+if errorlevel 1 if not exist "%PY%" (
+  where py >nul 2>nul
+  if errorlevel 1 (
+    echo Python was not found. Install Python 3.10 or newer from https://www.python.org/downloads/ and try again.
+    pause
+    exit /b 1
+  )
+  set "PY=py"
+)
 
 echo Starting AI Lead Scoring dashboard...
 start "Lead Scoring Dashboard" "%PY%" main.py dashboard
 
 REM give the server a moment to bind port 5000, then open the browser
-timeout /t 4 /nobreak >nul
+timeout /t 5 /nobreak >nul
 start "" "http://localhost:5000/"
 
 echo.
